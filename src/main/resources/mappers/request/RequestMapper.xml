@@ -1,0 +1,311 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.project.app.request.mapper.RequestMapper">
+
+	<!-- 카테고리 목록: parentSeq가 없으면 대분류, 있으면 그 대분류의 소분류 (사용 중인 것만) -->
+	<select id="categoryList" parameterType="Long" resultType="RequestCategoryDto">
+		select category_seq, parent_seq, name
+			from tbl_category
+				where enabled = 'Y'
+				<choose>
+					<when test="_parameter == null">and parent_seq is null</when>
+					<otherwise>and parent_seq = #{parentSeq}</otherwise>
+				</choose>
+					order by sort_order, category_seq
+	</select>
+
+	<!-- 카테고리 하나 (사용 중인 것만) -->
+	<select id="getCategory" parameterType="Long" resultType="RequestCategoryDto">
+		select category_seq, parent_seq, name
+			from tbl_category
+				where category_seq = #{categorySeq} and enabled = 'Y'
+	</select>
+
+	<!-- ===== 지정 요청서 (C-01-b) ===== -->
+
+	<!-- 지정 요청할 수 있는 고수의 이름: 탈퇴하지 않았고, 신고로 숨김 처리되지 않은 고수만. 아니면 null -->
+	<select id="getExpertName" parameterType="Long" resultType="String">
+		select m.name
+			from tbl_member m
+				join tbl_expert_profile p on p.expert_seq = m.member_seq
+					where m.member_seq = #{expertSeq}
+						and m.role = 'ROLE_EXPERT' and m.enabled = 'Y' and p.hidden = 'N'
+	</select>
+
+	<!-- 고수가 제공하는 서비스의 카테고리 (지정 요청서는 이 중에서만 고른다). 같은 카테고리 서비스가 여러 개면 한 번만 -->
+	<select id="expertCategoryList" parameterType="Long" resultType="RequestCategoryDto">
+		select distinct c.category_seq, c.parent_seq, c.name, c.sort_order
+			from tbl_talent t
+				join tbl_category c on c.category_seq = t.category_seq
+					where t.expert_seq = #{expertSeq} and t.enabled = 'Y'
+						and c.enabled = 'Y' and c.parent_seq is not null
+							order by c.sort_order, c.category_seq
+	</select>
+
+	<!-- 카테고리의 질문 항목과 보기 (사용 중인 것만, 화면에 보이는 순서대로) -->
+	<resultMap id="questionMap" type="QuestionDto">
+		<id property="questionSeq" column="question_seq" />
+		<result property="categorySeq" column="category_seq" />
+		<result property="content" column="content" />
+		<result property="questionType" column="question_type" />
+		<result property="required" column="required" />
+		<result property="sortOrder" column="sort_order" />
+		<collection property="options" ofType="QuestionOptionDto" notNullColumn="option_seq">
+			<id property="optionSeq" column="option_seq" />
+			<result property="questionSeq" column="question_seq" />
+			<result property="content" column="option_content" />
+			<result property="sortOrder" column="option_sort_order" />
+		</collection>
+	</resultMap>
+
+	<select id="questionList" parameterType="Long" resultMap="questionMap">
+		select q.question_seq, q.category_seq, q.content, q.question_type, q.required, q.sort_order,
+				o.option_seq, o.content as option_content, o.sort_order as option_sort_order
+			from tbl_question q
+				left join tbl_question_option o on o.question_seq = q.question_seq and o.enabled = 'Y'
+					where q.category_seq = #{categorySeq} and q.enabled = 'Y'
+						order by q.sort_order, q.question_seq, o.sort_order, o.option_seq
+	</select>
+
+	<!-- 가입할 때 등록한 주소 (요청 지역 기본값) -->
+	<select id="getMemberAddress" parameterType="Long" resultType="String">
+		select address from tbl_member where member_seq = #{memberSeq}
+	</select>
+
+	<!-- 요청서 등록: 상태는 모집 중, 견적 마감은 등록 후 48시간 -->
+	<insert id="add" parameterType="RequestDto">
+		<selectKey keyProperty="requestSeq" resultType="Long" order="BEFORE">
+			select seq_request.nextval from dual
+		</selectKey>
+		insert into tbl_request (request_seq, customer_seq, expert_seq, category_seq, address, wish_date, budget, content, status, quote_deadline)
+			values (#{requestSeq}, #{customerSeq}, #{expertSeq}, #{categorySeq}, #{address}, to_date(#{wishDate}, 'YYYY-MM-DD'), #{budget}, #{content}, 'OPEN', sysdate + 2)
+	</insert>
+
+	<!-- 질문 답변 -->
+	<insert id="addAnswer" parameterType="RequestAnswerDto">
+		insert into tbl_request_answer (answer_seq, request_seq, question_seq, option_seq, answer)
+			values (seq_request_answer.nextval, #{requestSeq}, #{questionSeq}, #{optionSeq}, #{answer})
+	</insert>
+
+	<!-- 참고 이미지 -->
+	<insert id="addFile" parameterType="RequestFileDto">
+		insert into tbl_request_file (file_seq, request_seq, org_filename, save_filename)
+			values (seq_request_file.nextval, #{requestSeq}, #{orgFilename}, #{saveFilename})
+	</insert>
+
+	<!-- ===== 내 요청서 관리 (C-01-d) ===== -->
+
+	<!-- 내 요청서 목록 (최신순). status가 있으면 그 상태만 -->
+	<select id="myList" parameterType="hashmap" resultType="RequestDto">
+		select r.request_seq, r.expert_seq, r.category_seq, c.name as category_name, m.name as expert_name,
+				r.address, r.status, r.hidden, r.quote_count,
+				to_char(r.quote_deadline, 'YYYY-MM-DD HH24:MI') as quote_deadline,
+				to_char(r.regdate, 'YYYY-MM-DD') as regdate
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				left join tbl_member m on m.member_seq = r.expert_seq
+					where r.customer_seq = #{customerSeq}
+					<if test="status != null">
+						and r.status = #{status}
+					</if>
+						order by r.request_seq desc
+	</select>
+
+	<!-- 내 요청서 하나: 본인이 쓴 것이 아니면 null -->
+	<select id="getMine" parameterType="hashmap" resultType="RequestDto">
+		select r.request_seq, r.customer_seq, r.expert_seq, r.category_seq, c.name as category_name, m.name as expert_name,
+				r.address, to_char(r.wish_date, 'YYYY-MM-DD') as wish_date, r.budget, r.content,
+				r.status, r.hidden, r.quote_count,
+				to_char(r.quote_deadline, 'YYYY-MM-DD HH24:MI') as quote_deadline,
+				to_char(r.select_deadline, 'YYYY-MM-DD HH24:MI') as select_deadline,
+				to_char(r.regdate, 'YYYY-MM-DD HH24:MI') as regdate,
+				case r.status
+					when 'OPEN' then floor((r.quote_deadline - sysdate) * 24 * 60)
+					when 'CLOSED' then floor((r.select_deadline - sysdate) * 24 * 60)
+				end as remain_minutes
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				left join tbl_member m on m.member_seq = r.expert_seq
+					where r.request_seq = #{requestSeq} and r.customer_seq = #{customerSeq}
+	</select>
+
+	<!-- 질문 답변: 답 하나에 한 줄 (객관식은 보기 내용, 주관식은 쓴 글). 같은 질문끼리 붙어 나오게 정렬한다 -->
+	<select id="answerList" parameterType="Long" resultType="RequestAnswerDto">
+		select q.question_seq, q.content as question, nvl(o.content, a.answer) as answer
+			from tbl_request_answer a
+				join tbl_question q on q.question_seq = a.question_seq
+				left join tbl_question_option o on o.option_seq = a.option_seq
+					where a.request_seq = #{requestSeq}
+						order by q.sort_order, q.question_seq, o.sort_order, a.answer_seq
+	</select>
+
+	<!-- 참고 이미지 목록 -->
+	<select id="fileList" parameterType="Long" resultType="RequestFileDto">
+		select file_seq, request_seq, org_filename, save_filename
+			from tbl_request_file
+				where request_seq = #{requestSeq}
+					order by file_seq
+	</select>
+
+	<!--
+		받은 견적 (보낸 순서대로). 신고로 숨김 처리된 고수의 견적은 고를 수 없어서 숨김 여부도 가져온다
+		trade_seq: 이 견적으로 결제한 거래 번호 (④ tbl_trade). 있으면 화면에 '거래 보기' 버튼을 보여 준다
+	-->
+	<select id="quoteList" parameterType="Long" resultType="RequestQuoteDto">
+		select q.quote_seq, q.request_seq, q.expert_seq, m.name as expert_name,
+				q.price, q.work_days, q.content, q.status,
+				to_char(q.regdate, 'YYYY-MM-DD HH24:MI') as regdate,
+				nvl(p.hidden, 'N') as expert_hidden,
+				(select max(t.trade_seq) from tbl_trade t where t.quote_seq = q.quote_seq) as trade_seq
+			from tbl_quote q
+				join tbl_member m on m.member_seq = q.expert_seq
+				left join tbl_expert_profile p on p.expert_seq = q.expert_seq
+					where q.request_seq = #{requestSeq}
+						order by q.quote_seq
+	</select>
+
+	<!-- 요청서 취소: 본인 것이고, 고수를 고르기 전(모집 중·견적 마감)일 때만 바뀐다 -->
+	<update id="cancel" parameterType="hashmap">
+		update tbl_request
+			set status = 'CANCELED'
+				where request_seq = #{requestSeq}
+					and customer_seq = #{customerSeq}
+					and status in ('OPEN', 'CLOSED')
+	</update>
+
+	<!-- ===== 자동 마감·만료 (RequestExpireScheduler) ===== -->
+
+	<!-- 견적 마감 시간이 지났고 견적이 있는 요청서 → 견적 마감. 고객은 견적 마감 + 7일 안에 고른다 -->
+	<update id="closeQuoted">
+		update tbl_request
+			set status = 'CLOSED', select_deadline = quote_deadline + 7
+				where status = 'OPEN' and quote_deadline &lt;= sysdate and quote_count > 0
+	</update>
+
+	<!-- 견적 마감 시간이 지났는데 견적이 하나도 없는 요청서 → 만료 (응답 없는 지정 요청도 여기에 해당) -->
+	<update id="expireNoQuote">
+		update tbl_request
+			set status = 'EXPIRED'
+				where status = 'OPEN' and quote_deadline &lt;= sysdate and quote_count = 0
+	</update>
+
+	<!-- 고수 선택 마감이 지난 요청서의 대기 중인 견적 → 미선택 (요청서를 만료로 바꾸기 전에 먼저 한다) -->
+	<update id="unselectExpiredQuotes">
+		update tbl_quote
+			set status = 'UNSELECTED'
+				where status = 'WAITING'
+					and request_seq in (select request_seq from tbl_request where status = 'CLOSED' and select_deadline &lt;= sysdate)
+	</update>
+
+	<!-- 고수 선택 마감이 지나도록 결제하지 않은 요청서 → 만료 -->
+	<update id="expireUnselected">
+		update tbl_request
+			set status = 'EXPIRED'
+				where status = 'CLOSED' and select_deadline &lt;= sysdate
+	</update>
+
+	<!-- 요청서가 취소되면 대기 중인 견적은 모두 미선택 -->
+	<update id="unselectQuotes" parameterType="Long">
+		update tbl_quote
+			set status = 'UNSELECTED'
+				where request_seq = #{requestSeq} and status = 'WAITING'
+	</update>
+
+	<!-- ===== 알림을 받을 사람 (RequestNoticeService, B-06) ===== -->
+
+	<!-- 알림에 쓰는 칸: 요청서 번호, 받는 회원 번호·아이디, 카테고리 이름, 지정한 고수(공개 요청은 null) -->
+	<sql id="noticeColumns">
+		r.request_seq, m.member_seq, m.id, c.name as category_name, r.expert_seq
+	</sql>
+
+	<!-- 요청서를 쓴 고객 (탈퇴했으면 null) -->
+	<select id="noticeCustomer" parameterType="Long" resultType="RequestNoticeDto">
+		select <include refid="noticeColumns" />
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				join tbl_member m on m.member_seq = r.customer_seq
+					where r.request_seq = #{requestSeq} and m.enabled = 'Y'
+	</select>
+
+	<!--
+		새 요청서를 알릴 고수
+		지정 요청은 지정한 고수 한 명, 공개 요청은 그 카테고리의 서비스를 제공하는 고수 모두.
+		탈퇴했거나 신고로 숨김 처리된 고수는 견적을 보낼 수 없으니 알리지 않는다.
+	-->
+	<select id="noticeNewRequestExperts" parameterType="Long" resultType="RequestNoticeDto">
+		select <include refid="noticeColumns" />
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				join tbl_member m on (m.member_seq = r.expert_seq
+					or (r.expert_seq is null
+						and m.member_seq in (select expert_seq from tbl_talent where category_seq = r.category_seq and enabled = 'Y')))
+				join tbl_expert_profile p on p.expert_seq = m.member_seq
+					where r.request_seq = #{requestSeq}
+						and m.role = 'ROLE_EXPERT' and m.enabled = 'Y' and p.hidden = 'N'
+	</select>
+
+	<!-- 요청서에 견적을 보낸 고수들과 지정된 고수 (요청서가 취소됐을 때 알린다) -->
+	<select id="noticeQuoteExperts" parameterType="Long" resultType="RequestNoticeDto">
+		select <include refid="noticeColumns" />
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				join tbl_member m on (m.member_seq = r.expert_seq
+					or m.member_seq in (select expert_seq from tbl_quote where request_seq = r.request_seq))
+					where r.request_seq = #{requestSeq} and m.enabled = 'Y'
+	</select>
+
+	<!--
+		아래 4개는 자동 마감·만료로 상태가 바뀔 요청서의 알림 대상이다.
+		조건은 위의 UPDATE 문과 같고, 상태를 바꾸기 직전에 조회한다.
+		for update: 조회하고 바꾸는 사이에 고객이 취소하는 일이 없도록 그 줄을 잠근다.
+	-->
+
+	<!-- 견적 마감이 될 요청서의 고객. 고수 선택 마감도 이미 지난 것은 곧바로 만료되므로 뺀다 -->
+	<select id="noticeCloseQuoted" resultType="RequestNoticeDto">
+		select <include refid="noticeColumns" />
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				join tbl_member m on m.member_seq = r.customer_seq
+					where r.status = 'OPEN' and r.quote_deadline &lt;= sysdate and r.quote_count > 0
+						and r.quote_deadline + 7 > sysdate
+						and m.enabled = 'Y'
+							for update of r.status
+	</select>
+
+	<!-- 견적 없이 만료될 요청서의 고객 -->
+	<select id="noticeExpireNoQuote" resultType="RequestNoticeDto">
+		select <include refid="noticeColumns" />
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				join tbl_member m on m.member_seq = r.customer_seq
+					where r.status = 'OPEN' and r.quote_deadline &lt;= sysdate and r.quote_count = 0
+						and m.enabled = 'Y'
+							for update of r.status
+	</select>
+
+	<!-- 고수를 고르지 않아 만료될 요청서의 고객 -->
+	<select id="noticeExpireUnselected" resultType="RequestNoticeDto">
+		select <include refid="noticeColumns" />
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				join tbl_member m on m.member_seq = r.customer_seq
+					where r.status = 'CLOSED' and r.select_deadline &lt;= sysdate
+						and m.enabled = 'Y'
+							for update of r.status
+	</select>
+
+	<!-- 고수를 고르지 않아 만료될 요청서에 대기 중인 견적을 보낸 고수 (견적을 미선택으로 바꾸기 전에 조회한다) -->
+	<select id="noticeExpireUnselectedExperts" resultType="RequestNoticeDto">
+		select <include refid="noticeColumns" />
+			from tbl_request r
+				join tbl_category c on c.category_seq = r.category_seq
+				join tbl_quote q on q.request_seq = r.request_seq
+				join tbl_member m on m.member_seq = q.expert_seq
+					where r.status = 'CLOSED' and r.select_deadline &lt;= sysdate
+						and q.status = 'WAITING'
+						and m.enabled = 'Y'
+							for update of q.status
+	</select>
+
+</mapper>

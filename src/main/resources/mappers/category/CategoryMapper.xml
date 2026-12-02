@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!-- namespace는 Mapper 인터페이스의 전체 이름과 같아야 한다 -->
+<mapper namespace="com.project.app.category.mapper.CategoryMapper">
+
+	<select id="getTopCategory" resultType="CategoryDto">
+		select * from tbl_category 
+		where parent_seq is null
+			and enabled = 'Y'
+		order by sort_order
+		<!-- enabled가 Y인 경우(관리자가 끄지 않은 카테고리)만 반환 -->
+	</select>
+
+	<!-- 사용 중인 소분류 전체 (메인 카테고리 카드의 드롭다운).
+	     대분류마다 따로 부르지 않고 한 번에 가져와서 화면에서 parent_seq 로 나눈다 -->
+	<select id="getSubCategoryList" resultType="CategoryDto">
+		select * from tbl_category
+		where parent_seq is not null
+			and enabled = 'Y'
+		order by parent_seq, sort_order
+	</select>
+
+	<!-- ================ 관리자 카테고리 관리 (E-03) ================ -->
+
+	<!-- 대분류 전체. 관리자 화면이라 enabled 와 상관없이 다 보여 준다 -->
+	<select id="getAdminTopCategoryList" resultType="CategoryDto">
+		select * from tbl_category
+		where parent_seq is null
+		order by sort_order, category_seq
+	</select>
+
+	<select id="getCategory" parameterType="Long" resultType="CategoryDto">
+		select * from tbl_category where category_seq = #{categorySeq}
+	</select>
+
+	<!-- 한 대분류의 소분류 전부 (사용 안 함 포함) + 서비스 수 · 요청서 수.
+	     순서 바꾸기(CategoryService.move)도 이 순서를 기준으로 한다 -->
+	<select id="getAdminSubCategoryList" parameterType="Long" resultType="CategoryDto">
+		select c.*,
+			(select count(*) from tbl_talent t where t.category_seq = c.category_seq and t.enabled = 'Y') as talent_count,
+			(select count(*) from tbl_request r where r.category_seq = c.category_seq) as request_count
+		from tbl_category c
+		where c.parent_seq = #{parentSeq}
+		order by c.sort_order, c.category_seq
+	</select>
+
+	<!-- 같은 대분류 안에 같은 이름의 소분류가 있는지 (앞뒤 공백 무시) -->
+	<select id="countSameName" resultType="int">
+		select count(*) from tbl_category
+		where parent_seq = #{parentSeq}
+			and trim(name) = #{name}
+	</select>
+
+	<!-- 소분류 추가. 그 대분류의 맨 뒤 순서로 들어간다 -->
+	<insert id="addSubCategory" parameterType="CategoryDto">
+		insert into tbl_category (category_seq, parent_seq, name, sort_order, enabled)
+		values (seq_category.nextval, #{parentSeq}, #{name},
+			(select nvl(max(sort_order), 0) + 1 from tbl_category where parent_seq = #{parentSeq}), 'Y')
+	</insert>
+
+	<update id="updateSortOrder">
+		update tbl_category set sort_order = #{sortOrder}
+		where category_seq = #{categorySeq}
+	</update>
+
+	<!-- 사용 / 사용 안 함. 대분류는 고정이라 소분류만 바꾼다 -->
+	<update id="updateEnabled">
+		update tbl_category set enabled = #{enabled}
+		where category_seq = #{categorySeq}
+			and parent_seq is not null
+	</update>
+
+</mapper>
